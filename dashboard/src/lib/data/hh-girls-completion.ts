@@ -375,11 +375,15 @@ export function analyzeParentSlot(
     !hasCompleteInterview &&
     hhSubs.some((s) => (s[consentField] || "").trim() === "0");
 
+  // A parent interviewed on any visit is not permanently unavailable, even if
+  // an earlier form recorded a permanent code (e.g. "lives in another city").
   let isPermanentlyUnavailable = false;
   let hasTemporaryUnavailable = false;
   for (const s of hhSubs) {
     const code = (s[field] || "").trim();
-    if (isPermanentParentUnavailable(code)) isPermanentlyUnavailable = true;
+    if (isPermanentParentUnavailable(code) && !hasCompleteInterview) {
+      isPermanentlyUnavailable = true;
+    }
     if (isTemporaryParentUnavailable(code)) hasTemporaryUnavailable = true;
   }
 
