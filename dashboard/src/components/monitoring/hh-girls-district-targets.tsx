@@ -92,8 +92,8 @@ function RangeField({
 }
 
 /**
- * Monitoring: each district's HH / Girls target (its successfully tracked
- * girls), how much is achieved, the gap, and a plan (enumerators, output per
+ * Monitoring: each district's HH / Girls target (its protocol HH target),
+ * how much is achieved, the gap, and a plan (enumerators, output per
  * enumerator, field days per week) that drives speed and time to target.
  * Plans start from the data (last 14 days) and can be changed with the sliders.
  */
@@ -185,11 +185,13 @@ export function HhGirlsDistrictTargetsSection({
         <StatCard
           index={0}
           muted
-          label="District targets (tracked girls)"
+          label="District HH targets"
           value={data.total.target}
           icon={Target}
           color="text-slate-700 dark:text-slate-200"
-          hint="Sum of each district's successfully tracked girls"
+          hint={`Sum of the district HH targets: ${data.rows
+            .map((r) => `${r.label} ${r.target.toLocaleString()}`)
+            .join(" · ")}`}
         />
         <StatCard
           index={1}
@@ -307,7 +309,7 @@ export function HhGirlsDistrictTargetsSection({
         <div className="border-b border-border/60 px-5 py-3">
           <h3 className="text-sm font-semibold text-foreground">District target progress</h3>
           <p className="text-[11px] text-muted-foreground">
-            Target = successfully tracked girls in the district · achieved = {achievedLabel.toLowerCase()} · speed and time
+            Target = district HH target (completed households) · achieved = {achievedLabel.toLowerCase()} · speed and time
             to target follow the plan above (starts from the last {data.windowDays} days of data
             {data.asOf ? `, to ${formatDisplayDate(data.asOf)}` : ""}) · all dates, not the filters above
           </p>

@@ -1,4 +1,4 @@
-import { PROTOCOL } from "./protocol";
+import { hhSurveyTarget } from "./protocol";
 import {
   parseFlexibleDate,
   toIsoDateString,
@@ -436,10 +436,16 @@ function parentAvailabilityBreakdown(rows: HhGirlsRow[]) {
   ].filter((x) => x.value > 0);
 }
 
+/**
+ * @param options.district Districts the rows were filtered to; sets the
+ *   completed-household target. Empty or omitted = all districts.
+ */
 export function computeHhGirlsMetrics(
   household: HhGirlsRow[],
-  girls: HhGirlsRow[]
+  girls: HhGirlsRow[],
+  options?: { district?: readonly string[] }
 ) {
+  const hhTarget = hhSurveyTarget(options?.district);
   const unifiedGirls = analyzeUnifiedGirls(household, girls);
   const girlStatuses = analyzeHouseholdGirls(household);
   const uniqueGirls = girlStatuses.length;
@@ -468,8 +474,7 @@ export function computeHhGirlsMetrics(
   ).size;
   const completionRate =
     uniqueGirls > 0 ? (bothParent / uniqueGirls) * 100 : 0;
-  const hhProgressToTarget =
-    (bothParent / PROTOCOL.HH_SURVEY_TARGET) * 100;
+  const hhProgressToTarget = hhTarget > 0 ? (bothParent / hhTarget) * 100 : 0;
 
   const fatherMotherByEnumerator = new Map<
     string,
@@ -723,7 +728,6 @@ export function computeHhGirlsMetrics(
   ).length;
   // Households (unique girls) with any HH/Girls form that are not complete.
   const incompleteHouseholds = unifiedGirls.length - completedHouseholds;
-  const hhTarget = PROTOCOL.HH_SURVEY_TARGET;
   const remainingToTarget = Math.max(0, hhTarget - completedHouseholds);
   const progressToTarget =
     hhTarget > 0 ? (completedHouseholds / hhTarget) * 100 : 0;

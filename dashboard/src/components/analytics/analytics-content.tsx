@@ -176,7 +176,9 @@ export function AnalyticsContent() {
       hhQuery.data.allGirls,
       hhFilters
     );
-    return computeHhGirlsMetrics(household, girls);
+    return computeHhGirlsMetrics(household, girls, {
+      district: hhFilters.district,
+    });
   }, [hhQuery.data, deferredFilters]);
 
   const progress = useMemo(() => {

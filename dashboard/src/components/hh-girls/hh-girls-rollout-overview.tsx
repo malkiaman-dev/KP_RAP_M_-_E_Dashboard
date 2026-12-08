@@ -99,7 +99,7 @@ export function HhGirlsRolloutOverview({
         caretaker+girl (both permanent), or both parents interviewed. Girl
         unavailable 1/4 needs attempts 2–3; 2/3 = incomplete with no
         revisit. Consent refused = incomplete. Father: 1 revisit (attempt 2);
-        mother/caretaker/girl: up to 2 revisits (attempts 2–3).
+        mother/girl: up to 2 revisits (attempts 2–3); caretaker: no revisit.
       </p>
     </motion.div>
   );

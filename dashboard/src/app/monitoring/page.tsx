@@ -33,11 +33,9 @@ import { computeHhGirlsDistrictTargets } from "@/lib/data/hh-girls-district-targ
 import type { HhGirlsProgressBasis } from "@/lib/data/hh-girls-progress-basis";
 import {
   fetchHhGirlsMetrics,
-  fetchTrackingDistrictTargets,
   fetchTrackingMetrics,
   HH_GIRLS_METRICS_QUERY_KEY,
   QUERY_STALE_MS,
-  TRACKING_DISTRICT_TARGETS_QUERY_KEY,
   TRACKING_METRICS_QUERY_KEY,
 } from "@/lib/queries/app-data";
 import {
@@ -91,26 +89,19 @@ export default function MonitoringPage() {
     enabled: mode === "hh-girls",
   });
 
-  const districtTargetsQuery = useQuery({
-    queryKey: [...TRACKING_DISTRICT_TARGETS_QUERY_KEY],
-    queryFn: fetchTrackingDistrictTargets,
-    staleTime: QUERY_STALE_MS,
-    enabled: mode === "hh-girls",
-  });
   const [districtBasis, setDistrictBasis] =
     useState<HhGirlsProgressBasis>("completed");
 
-  // Cumulative progress on all HH / Girls data (not the date filters).
+  // Cumulative progress on all HH / Girls data (not the date filters), against
+  // each district's protocol HH target.
   const districtTargets = useMemo(() => {
-    if (!hhQuery.data?.allHousehold || !hhQuery.data?.allGirls || !districtTargetsQuery.data)
-      return undefined;
+    if (!hhQuery.data?.allHousehold || !hhQuery.data?.allGirls) return undefined;
     return computeHhGirlsDistrictTargets(
       hhQuery.data.allHousehold,
       hhQuery.data.allGirls,
-      districtTargetsQuery.data,
       districtBasis
     );
-  }, [hhQuery.data, districtTargetsQuery.data, districtBasis]);
+  }, [hhQuery.data, districtBasis]);
 
   const trackingMonitoring = useMemo(() => {
     if (!trackingQuery.data?.allSubmissions) return undefined;
@@ -326,11 +317,11 @@ export default function MonitoringPage() {
           />
           <SectionHeader
             title="District targets"
-            subtitle="Each district's target is its successfully tracked girls: achieved, gap, speed, and time to target."
+            subtitle="Each district's HH target (completed households): achieved, gap, speed, and time to target."
           />
           <HhGirlsDistrictTargetsSection
             data={districtTargets}
-            loading={isLoading || districtTargetsQuery.isLoading}
+            loading={isLoading}
             basis={districtBasis}
             onBasisChange={setDistrictBasis}
           />

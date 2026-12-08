@@ -89,7 +89,7 @@ export function loadHhGirlsSurveys() {
 
 export function loadHhGirlsMetrics() {
   const signature = `v9-fp|${filesSignature(hhGirlsFilePaths())}`;
-  return getCached("hh-girls-metrics-v10", signature, () => {
+  return getCached("hh-girls-metrics-v11", signature, () => {
     const { household, girls } = loadHhGirlsSurveys();
     return computeHhGirlsMetrics(household, girls);
   });
@@ -127,7 +127,7 @@ const CLIENT_ROW_COLUMN_PATTERN = /^name_(sibling_)?\d+$/;
  */
 export function loadHhGirlsMetricsForClient() {
   const signature = `v9-fp-client|${FIELD_PERIOD_START}|${filesSignature(hhGirlsFilePaths())}`;
-  return getCached("hh-girls-metrics-client-v11-slim", signature, () => {
+  return getCached("hh-girls-metrics-client-v12-slim", signature, () => {
     const { household, girls } = loadHhGirlsSurveys();
     const filtered = applyHhGirlsDataFilters(
       household,

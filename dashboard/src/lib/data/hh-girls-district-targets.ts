@@ -2,6 +2,7 @@ import { isCompletedHouseholdForGirl, pickGirlsRow } from "./hh-girls-completion
 import { enumeratorIdentityKey } from "./enumerator-identity";
 import type { HhGirlsRow } from "./hh-girls-metrics";
 import type { HhGirlsProgressBasis } from "./hh-girls-progress-basis";
+import { PROTOCOL, type DistrictCode } from "./protocol";
 import { parseFlexibleDate, toIsoDateString } from "../utils";
 
 /** Days counted back from the latest data day when measuring speed. */
@@ -10,8 +11,17 @@ export const DISTRICT_SPEED_WINDOW_DAYS = 14;
 export interface DistrictTargetInput {
   district: string;
   label: string;
-  /** Successfully tracked girls in the district = its HH / Girls target. */
-  tracked: number;
+  /** The district's HH / Girls target (completed households). */
+  target: number;
+}
+
+/** District HH / Girls targets from the protocol (D.I. Khan 1,806, Lakki Marwat 1,566, …). */
+export function protocolDistrictTargets(): DistrictTargetInput[] {
+  return (Object.keys(PROTOCOL.DISTRICT_HH_TARGETS) as DistrictCode[]).map((d) => ({
+    district: d,
+    label: PROTOCOL.DISTRICT_TRACKING_TARGETS[d].label,
+    target: PROTOCOL.DISTRICT_HH_TARGETS[d],
+  }));
 }
 
 export interface HhGirlsDistrictTargetRow {
@@ -106,17 +116,18 @@ function buildRow(
 
 /**
  * Per-district HH / Girls target progress for the Monitoring page. Each
- * district's target is its successfully tracked girls. Achieved is completed
- * households (default) or attempted girls; an achievement is dated on the day
- * its last form came in (completed) or its first form (attempted). Speed is
- * achievements per field day over the last `windowDays` days of data, and the
- * time to target projects the remaining count at that speed.
+ * district's target is its protocol HH target (see PROTOCOL.DISTRICT_HH_TARGETS).
+ * Achieved is completed households (default) or attempted girls; an
+ * achievement is dated on the day its last form came in (completed) or its
+ * first form (attempted). Speed is achievements per field day over the last
+ * `windowDays` days of data, and the time to target projects the remaining
+ * count at that speed.
  */
 export function computeHhGirlsDistrictTargets(
   household: HhGirlsRow[],
   girls: HhGirlsRow[],
-  targets: DistrictTargetInput[],
   basis: HhGirlsProgressBasis = "completed",
+  targets: DistrictTargetInput[] = protocolDistrictTargets(),
   windowDays = DISTRICT_SPEED_WINDOW_DAYS
 ): HhGirlsDistrictTargets {
   const hhByGirl = new Map<string, HhGirlsRow[]>();
@@ -183,7 +194,7 @@ export function computeHhGirlsDistrictTargets(
       buildRow(
         t.district,
         t.label,
-        t.tracked,
+        t.target,
         achievedDays.get(t.district) || [],
         activeDays.get(t.district) || new Set(),
         enumeratorsInWindow(t.district),

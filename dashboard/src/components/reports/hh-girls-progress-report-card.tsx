@@ -87,7 +87,9 @@ export function HhGirlsProgressReportCard({
     if (household.length + girls.length === 0) return null;
     return {
       districtLabel,
-      metrics: computeHhGirlsProgressReportMetrics(household, girls, progressBasis),
+      metrics: computeHhGirlsProgressReportMetrics(household, girls, progressBasis, [
+        districtValue,
+      ]),
     };
   };
 

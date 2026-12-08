@@ -19,7 +19,6 @@ Checks
   8  Impossible travel             next interview started too soon for the distance
   9  Two tablets at the same time  same enumerator, two tablets, overlapping forms
  10  Another enumerator's tablet   form filed on a tablet that mainly belongs to someone else
- 11  Copied answers                two different households with near-identical answers
  12  Same phone for different households
  13  Reading test marked without being given
  14  Same girl interviewed twice   (same respondent)
@@ -66,16 +65,21 @@ VILLAGE_FAR_M = 2000
 HOME_FAR_M = 1500
 VILLAGE_LISTING_GAP_M = 1000
 SPOT_RADIUS_M = 30
-SPOT_HOMES_APART_M = 200
-SPOT_MIN_OTHERS = 3
+SPOT_MIN_HOUSEHOLDS = 4
 SPOT_MIN_FROM_HOME_M = 400
 PAIR_FAR_M = 1000
 TRAVEL_MIN_KM = 3.0
 TRAVEL_MAX_KMH = 60.0
 OVERLAP_MIN = 5.0
-SIM = {"HH": (0.88, 100), "Girls": (0.93, 90)}  # (share identical, min informative answers)
 NIGHT_HOURS = {21, 22, 23, 0, 1, 2, 3, 4}
-STRAIGHT_SHARE = 0.60  # mother form: this share of attitude answers on one option
+TYPED_MAX_MIN = 180  # a typed interview longer than this is an entry error (e.g. AM/PM), not a real length
+# Check 1 forms taken out after review (5 Dec 2026): the typed time is only 2-8 min longer than the SurveyCTO time
+# and barely reaches the minimum (Irum Ikram, Jhoke Karloo 25 Nov and Khana Shareef 26 Nov).
+A1_REVIEWED_OUT = {
+    "uuid:82aad115-7149-4ba5-81d6-6987ea8fad7a",
+    "uuid:d4f42458-e607-4d57-8605-d35c0a1b14dd",
+    "uuid:98e96bdf-8d22-4147-8064-957040ffd9d6",
+}
 
 IMPOSSIBLE = "Impossible"
 RED = "Red flag"
@@ -129,7 +133,7 @@ def fmt_dt(dt) -> str:
 
 
 def km(m: float) -> str:
-    return f"{m / 1000:.1f} km" if m >= 1000 else f"{m:.0f} m"
+    return f"{m / 1000:.1f} km" if m >= 999.5 else f"{m:.0f} m"  # 999.6 m is "1.0 km", not "1000 m"
 
 
 def norm_phone(v) -> str:
@@ -314,6 +318,8 @@ def main() -> None:
             "Survey": r["survey"],
             "Server date": fmt_dt(r["SubmissionDate_dt"])[:6],
             "Tablet start": fmt_dt(r["starttime_dt"]),
+            "Typed start": fmt_dt(r["typed_start"]),
+            "Typed end": fmt_dt(r["typed_end"]),
             "Enumerator": r["enum"],
             "Village": r["village_label"],
             "Girl ID": r["girl"],
@@ -329,7 +335,12 @@ def main() -> None:
             "_idx": i,
         })
 
-    # 1 Tablet date/time changed
+    def floor_of(r) -> float:
+        return GIRLS_FLOOR if r["survey"] == "Girls" else HH_FLOOR.get(r["resp"], 15.0)
+
+    # 1 Tablet date/time changed AND the interview made to look longer: on a tablet whose clock was
+    # changed by hand, SurveyCTO counted less than the minimum but the typed interview time reaches it.
+    big_clock = defaultdict(set)  # tablet -> days with a large clock change (used by checks 15 and 16)
     for i, r in W.iterrows():
         bits = []
         big = False
@@ -337,48 +348,51 @@ def main() -> None:
             gap_h = (r["starttime_dt"] - r["SubmissionDate_dt"]).total_seconds() / 3600
             big |= gap_h >= CLOCK_BIG_SHIFT_H
             bits.append(f"Tablet says the form started {fmt_dt(r['starttime_dt'])}, but the server received it "
-                        f"{fmt_dt(r['SubmissionDate_dt'])}, {gap_h:.0f} hours earlier. The tablet was set ahead.")
+                        f"{fmt_dt(r['SubmissionDate_dt'])}, {gap_h:.0f} hours earlier.")
         if r["clk_end_after_sub"]:
             gap_h = (r["endtime_dt"] - r["SubmissionDate_dt"]).total_seconds() / 3600
             big |= gap_h >= CLOCK_BIG_SHIFT_H
             bits.append(f"Tablet says the form was finished {fmt_dt(r['endtime_dt'])}, {gap_h:.1f} hours after the "
-                        f"server already had it ({fmt_dt(r['SubmissionDate_dt'])}). Tablet clock is ahead.")
+                        f"server already had it ({fmt_dt(r['SubmissionDate_dt'])}).")
         if r["clk_end_before_start"]:
             big = True
-            bits.append(f"Form ends {fmt_dt(r['endtime_dt'])}, before it started {fmt_dt(r['starttime_dt'])}. "
-                        "The tablet time was changed while the form was open.")
+            bits.append(f"Form ends {fmt_dt(r['endtime_dt'])}, before it started {fmt_dt(r['starttime_dt'])}.")
         if r["clk_active_gt_wall"]:
             big = True
             bits.append(f"Form was open {r['active_min']:.0f} min, but start to end on the tablet is only "
-                        f"{max(r['wall_min'], 0):.0f} min. The tablet time was changed.")
-        if bits:
-            if big:
-                add(i, 1, "Tablet date/time changed", IMPOSSIBLE, " ".join(bits))
-            else:
-                add(i, 1, "Tablet date/time changed", RED,
-                    " ".join(bits) + " A shift of a few hours can be a wrong time zone, but the form times cannot "
-                    "be trusted.")
+                        f"{max(r['wall_min'], 0):.0f} min.")
+        if not bits:
+            continue
+        if big:
+            big_clock[r["deviceid"]].add(r["SubmissionDate_dt"].normalize())
+        m, man = r["active_min"], r["manual_min"]
+        if not r["complete"] or pd.isna(m) or pd.isna(man):
+            continue
+        floor = floor_of(r)
+        if m < floor and floor <= man <= TYPED_MAX_MIN and r["KEY"] not in A1_REVIEWED_OUT:
+            add(i, 1, "Tablet time changed, interview made to look longer", IMPOSSIBLE,
+                "The tablet date or time was changed: " + " ".join(bits) + f" SurveyCTO counted only {m:.0f} min, "
+                f"below the {floor:.0f}-minute minimum, but the typed interview time says {man:.0f} min.")
 
-    # 2 Too fast. Same rule as the daily DQA: both the tablet's screen time and the
-    # start/end times the enumerator typed are under the floor.
+    # 2 Too fast: both the SurveyCTO time and the typed start/end are under the minimum.
     for i, r in W[W["complete"]].iterrows():
         m, man = r["active_min"], r["manual_min"]
         if pd.isna(m):
             continue
-        if r["survey"] == "HH":
-            floor = HH_FLOOR.get(r["resp"], 15.0)
-            who = f"{RESP_LABEL.get(r['resp'], 'household').lower()} household"
-        else:
-            floor = GIRLS_FLOOR
-            who = "girls (with reading test)"
-        typed = "no typed start/end" if pd.isna(man) else f"typed start/end gives {man:.0f} min"
-        if m < floor and (pd.isna(man) or man < floor):
-            add(i, 2, "Too fast", IMPOSSIBLE if m < IMPOSSIBLE_SHARE * floor else RED,
-                f"Complete {who} interview: {m:.1f} min on screen and {typed}. Minimum is {floor:.0f} min.")
+        floor = floor_of(r)
+        who = (f"{RESP_LABEL.get(r['resp'], 'household').lower()} household" if r["survey"] == "HH"
+               else "girls (with reading test)")
+        if m < floor and pd.notna(man) and man < floor:
+            add(i, 2, "Too fast", IMPOSSIBLE,
+                f"Complete {who} interview: SurveyCTO counted {m:.1f} min and the typed start/end gives {man:.0f} min. "
+                f"Both are below the {floor:.0f}-minute minimum.")
+        elif m < floor and pd.isna(man):
+            add(i, 2, "Too fast", RED,
+                f"Complete {who} interview: SurveyCTO counted {m:.1f} min and there is no typed start/end. "
+                f"Minimum is {floor:.0f} min.")
         elif m < SHORT_SCREEN_MIN:
             add(i, 2, "Too fast", RED,
-                f"Complete {who} interview had only {m:.1f} min on screen, but the {typed}. Answers were entered "
-                f"in {m:.1f} min; ask how the rest of the time was spent.")
+                f"Complete {who} interview had only {m:.1f} min on screen, but the typed start/end gives {man:.0f} min.")
 
     # 3 Speed warnings
     for i, r in W.iterrows():
@@ -416,34 +430,47 @@ def main() -> None:
         strength = RED  # a form can be filled later elsewhere, or the respondent met away from home
         add(i, 5, "Not at the girl's home", strength, "Interview GPS is " + " and ".join(parts) + ".")
 
-    # 6 Many homes at one spot (all dates in window, any enumerator)
+    # 6 Interviewed away from home, at one spot (all dates in window, any enumerator).
+    # Simplified on 6 Dec 2026 at the user's request. Take every form recorded SPOT_MIN_FROM_HOME_M+ from the
+    # girl's listed home; forms within SPOT_RADIUS_M of each other form one spot. A spot counts when it has
+    # SPOT_MIN_HOUSEHOLDS+ different households (sisters are one household); every form there is flagged.
     # Villages whose whole listing is off are reported separately; listed homes there can't be used.
     pts = W.dropna(subset=["lat", "home_lat"])
     pts = pts[pts["vcode"].map(lambda v: vil_gap.get(v, 0) < VILLAGE_LISTING_GAP_M)]
-    idxs = list(pts.index)
-    lat, lon = pts["lat"].to_numpy(), pts["lon"].to_numpy()
-    hlat, hlon = pts["home_lat"].to_numpy(), pts["home_lon"].to_numpy()
-    girls = pts["girl"].to_numpy()
-    spot_rows = []
-    for a in range(len(idxs)):
-        r = allf.loc[idxs[a]]
-        if pd.isna(r["d_home"]) or r["d_home"] < SPOT_MIN_FROM_HOME_M:
+    farp = pts[pts["d_home"] >= SPOT_MIN_FROM_HOME_M]
+    fidx = list(farp.index)
+    flat, flon, fgirl = farp["lat"].to_numpy(), farp["lon"].to_numpy(), farp["girl"].to_numpy()
+    parent = list(range(len(fidx)))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(len(fidx)):
+        for j in range(i + 1, len(fidx)):
+            if hav(flat[i], flon[i], flat[j], flon[j]) <= SPOT_RADIUS_M:
+                parent[find(i)] = find(j)
+    members: dict[int, list[int]] = defaultdict(list)
+    for i in range(len(fidx)):
+        members[find(i)].append(i)
+    spot_rows, spot_of = [], {}
+    for c, mem in members.items():
+        households: list[str] = []
+        for g in dict.fromkeys(fgirl[i] for i in mem):
+            if not any(same_household(g, h) for h in households):
+                households.append(g)
+        if len(households) < SPOT_MIN_HOUSEHOLDS:
             continue
-        others = set()
-        for b in range(len(idxs)):
-            if girls[b] in others or same_household(girls[a], girls[b]):
-                continue
-            if hav(lat[a], lon[a], lat[b], lon[b]) > SPOT_RADIUS_M:
-                continue
-            if hav(hlat[a], hlon[a], hlat[b], hlon[b]) < SPOT_HOMES_APART_M:
-                continue
-            others.add(girls[b])
-        if len(others) >= SPOT_MIN_OTHERS:
-            add(idxs[a], 6, "Many homes at one spot", RED,
-                f"Interviewed within {SPOT_RADIUS_M} m of the interviews of {len(others)} other households whose "
-                f"homes are {SPOT_HOMES_APART_M} m+ away from this girl's home. This girl's listed home is "
-                f"{km(r['d_home'])} from where the interview was recorded.")
-            spot_rows.append(idxs[a])
+        n_girls = len(set(fgirl[i] for i in mem))
+        for i in mem:
+            add(fidx[i], 6, "Away from home, at one spot", RED,
+                f"One of {n_girls} girls interviewed at this spot, each {SPOT_MIN_FROM_HOME_M} m+ from her own "
+                f"home. This girl's listed home is {km(allf.at[fidx[i], 'd_home'])} from where the interview "
+                "was recorded.")
+            spot_rows.append(fidx[i])
+            spot_of[fidx[i]] = c
 
     # 7 HH and Girls forms for the same girl far apart
     seen_pairs = set()
@@ -508,75 +535,25 @@ def main() -> None:
                         f"{fmt_dt(a0)} for {a['active_min']:.0f} min). The two overlap by {ov:.0f} min. "
                         "One person cannot run two interviews at once.")
 
-    # 10 Another enumerator's tablet
+    # 10 Another enumerator's tablet. Narrowed on 6 Dec 2026 at the user's request: only days when the named
+    # enumerator sent no form from her own tablet(s), and the tablet's owner also sent her own forms from that
+    # tablet the same day (server date).
+    own_devs: dict[str, set] = defaultdict(set)
+    for dv, ow in dev_owner.items():
+        own_devs[ow].add(dv)
+    w_day = W["SubmissionDate_dt"].dt.date
     for i, r in W.iterrows():
         owner = dev_owner.get(r["deviceid"])
-        if owner and owner != r["enum"]:
-            same_day = W[(W["deviceid"] == r["deviceid"]) & (W["enum"] == owner)
-                         & (W["SubmissionDate_dt"].dt.date == r["SubmissionDate_dt"].date())]
-            extra = (f" The same tablet also sent {len(same_day)} of {owner}'s own forms that day."
-                     if len(same_day) else "")
-            add(i, 10, "Another enumerator's tablet", RED,
-                f"Filed under {r['enum']} on tablet {r['deviceid']}, which is mainly used by {owner}.{extra}")
-
-    # 11 Copied answers (different households, same respondent type)
-    meta_re = re.compile(
-        r"(?i)^(SubmissionDate|starttime|endtime|deviceid|devicephonenum|device_info|duration|text_audit|violation|"
-        r"starttime1|Endtime1|geo_location|enumerator|district|village|girl$|girlname|fathername|contactnumber|"
-        r"address|landmark|gps_label|latlon|mapsurl|instanceID|KEY|formdef|review|survey_comments|survey_status|"
-        r"respondent_name|phonenumber|alternate_phone|neighbor_phone|name$|.*_label$|.*other.*|.*othr.*|attempt|"
-        r".*_name.*|teacher.*|.*schoolname|.*schoolid|memberid.*|sibling_id.*)")
-    for raw, survey in ((hh, "HH"), (gl, "Girls")):
-        w = raw[(raw["SubmissionDate_dt"] >= start) & (raw["SubmissionDate_dt"] < end) & raw["complete"]]
-        cols = [c for c in raw.columns if not meta_re.match(str(c)) and not str(c).endswith("_dt")
-                and c not in {"survey", "active_min", "enum", "vcode", "resp", "lat", "lon", "lat_end", "lon_end",
-                              "n_gps", "complete", "manual_min", "typed_start", "typed_end"}]
-        keep = []
-        for c in cols:
-            v = w[c].dropna().astype(str)
-            if len(v) >= 10 and v.value_counts(normalize=True).iloc[0] <= 0.9:
-                keep.append(c)
-        if not keep or len(w) < 2:
+        if not owner or owner == r["enum"]:
             continue
-        M = np.full((len(w), len(keep)), -1, dtype=np.int32)
-        for k, c in enumerate(keep):
-            M[:, k] = pd.factorize(w[c].astype(str).where(w[c].notna()))[0]
-        thr, nmin = SIM[survey]
-        widx = list(w.index)
-        g_arr = w["girl"].to_numpy()
-        r_arr = w["resp"].to_numpy()
-        all_sims: dict[str, list[float]] = defaultdict(list)
-        hits = []
-        for a in range(len(w) - 1):
-            B = M[a + 1:]
-            both = (M[a] >= 0) & (B >= 0)
-            n = both.sum(1)
-            same = ((M[a] == B) & both).sum(1)
-            sim = same / np.maximum(n, 1)
-            for j in range(len(sim)):
-                b = a + 1 + j
-                if r_arr[a] != r_arr[b] or n[j] < nmin:
-                    continue
-                if same_household(g_arr[a], g_arr[b]):
-                    continue  # sisters from one household are expected to match
-                all_sims[r_arr[a]].append(sim[j])
-                if sim[j] >= thr:
-                    hits.append((a, b, sim[j], n[j]))
-        typical = {k: float(np.median(v)) for k, v in all_sims.items()}
-        top = {k: float(np.percentile(v, 99.5)) for k, v in all_sims.items()}
-        for a, b, s, n in hits:
-            if s < top.get(r_arr[a], 0):
-                continue  # not unusual for this respondent type
-            ia, ib = widx[a], widx[b]
-            ka = allf.index[(allf["KEY"] == raw.at[ia, "KEY"])][0]
-            kb = allf.index[(allf["KEY"] == raw.at[ib, "KEY"])][0]
-            for me, other in ((ka, kb), (kb, ka)):
-                o = allf.loc[other]
-                add(me, 11, "Copied answers", RED,
-                    f"{s:.0%} of {n} comparable answers are identical to the form of a different household "
-                    f"(girl {o['girl']} {o['girlname_label']}, father {o['father'] or '-'}, {o['village_label']}, "
-                    f"by {o['enum']}). Two different households normally match about "
-                    f"{typical.get(r_arr[a], float('nan')):.0%} on these forms.")
+        day = r["SubmissionDate_dt"].date()
+        own_used = ((W["enum"] == r["enum"]) & W["deviceid"].isin(own_devs.get(r["enum"], set())) & (w_day == day)).sum()
+        same_day = ((W["deviceid"] == r["deviceid"]) & (W["enum"] == owner) & (w_day == day)).sum()
+        if own_used or not same_day:
+            continue
+        add(i, 10, "Another enumerator's tablet", RED,
+            f"Filed under {r['enum']} on tablet {r['deviceid']}, which is mainly used by {owner}. {r['enum']} sent no "
+            f"form from her own tablet that day. The same tablet also sent {same_day} of {owner}'s own forms that day.")
 
     # 12 Same primary phone for different households
     ph_rows = []
@@ -650,21 +627,12 @@ def main() -> None:
 
     # 15 Night interview (only where the tablet clock looks right). A tablet whose clock was
     # changed by hand within a day can still be 12 hours off (AM/PM), so those go to check 1.
-    big_clock = defaultdict(set)
-    for cs in cases:
-        if cs["Check #"] == 1 and cs["Strength"] == IMPOSSIBLE:
-            big_clock[cs["Tablet ID"]].add(allf.at[cs["_idx"], "SubmissionDate_dt"].normalize())
     for i, r in W[W["clock_ok"]].iterrows():
         if pd.isna(r["starttime_dt"]) or r["starttime_dt"].hour not in NIGHT_HOURS:
             continue
         day = r["SubmissionDate_dt"].normalize()
         if any(abs((day - d).days) <= 1 for d in big_clock.get(r["deviceid"], ())):
-            later = r["starttime_dt"] + pd.Timedelta(hours=12)
-            add(i, 1, "Tablet date/time changed", RED,
-                f"Tablet says the form started {fmt_dt(r['starttime_dt'])}, at night. The time on this tablet was "
-                f"changed by hand within a day of this form, so the real start was probably 12 hours later "
-                f"({fmt_dt(later)}).")
-            continue
+            continue  # tablet clock changed by hand that day: the night time is not reliable
         add(i, 15, "Night interview", RED, f"Interview started at {r['starttime_dt'].strftime('%H:%M')}.")
 
     # 16 Typed interview time made up. The enumerator types the interview start/end
@@ -692,86 +660,42 @@ def main() -> None:
         t0, t1 = r["typed_start"], r["typed_end"]
         if pd.isna(t0) or pd.isna(t1) or t1 <= t0:
             continue
-        if t0.hour < 6:  # typed AM for a daytime interview: treat as an AM/PM slip, not a made-up time
-            t0, t1 = t0 + pd.Timedelta(hours=12), t1 + pd.Timedelta(hours=12)
+        # Typed AM for a daytime interview: an AM/PM slip, not a made-up time. The real time is then a guess,
+        # so it is not compared with the next household's form (user's decision, 6 Dec 2026).
+        am_slip = t0.hour < 6
+        # A form first opened at night was saved and finished later in the day, so its opening time is not the
+        # interview time (Shafaq Zahra, Aiman, 24 Nov; user's decision, 6 Dec 2026).
+        opened_at_night = r["starttime_dt"].hour in NIGHT_HOURS
         hm = lambda t: t.strftime("%H:%M")
-        hard, soft = [], []
-        if t1 < r["starttime_dt"] - pd.Timedelta(minutes=5):
-            hard.append(f"Typed interview {hm(t0)}–{hm(t1)} ended before the form was first opened on the tablet "
-                        f"({hm(r['starttime_dt'])}).")
-        if t1 > r["endtime_dt"] + pd.Timedelta(minutes=5):
-            extra = (f" and after the server had already received it ({hm(r['SubmissionDate_dt'])})"
-                     if t1 > r["SubmissionDate_dt"] else "")
-            hard.append(f"Typed interview end {hm(t1)} is after the form was finished on the tablet "
-                        f"({hm(r['endtime_dt'])}){extra}.")
+        soft = []
         nx = next_form.get(i)
-        if nx is not None:
+        if nx is not None and not am_slip and not opened_at_night:
             n = allf.loc[nx]
             over = (t1 - n["starttime_dt"]).total_seconds() / 60
             if over > 10:
                 soft.append(f"Typed interview {hm(t0)}–{hm(t1)}, but the next household's form "
                             f"({n['girlname_label']}) was already open on this tablet from {hm(n['starttime_dt'])}, "
                             f"{over:.0f} min before the typed end.")
-        bits = hard + soft
-        typed_rows.append((r["enum"], bool(hard), bool(bits), r["manual_min"], r["active_min"], r["survey"], r["resp"]))
-        if bits:
-            add(i, 16, "Typed interview time made up", IMPOSSIBLE if hard else RED,
-                " ".join(bits) + f" The form was open on screen for {r['active_min']:.0f} min; "
+        typed_rows.append((r["enum"], bool(soft), r["manual_min"], r["active_min"], r["survey"], r["resp"]))
+        if soft:
+            add(i, 16, "Typed time runs into the next household", RED,
+                " ".join(soft) + f" The form was open on screen for {r['active_min']:.0f} min; "
                 f"the typed time says {r['manual_min']:.0f} min.")
 
-    # 17 Same answer to most attitude questions (straightlining), Household mother forms
-    import re as _re
-    cto = ROOT / "SurveyCTO Files" / "02_Household_Survey_CTO_File.xlsx"
-    lik = []
-    if cto.exists():
-        sv = pd.read_excel(cto, sheet_name="survey")
-        lik = [n for t, n in zip(sv["type"].astype(str), sv["name"].astype(str))
-               if _re.match(r"select_one likert", t) and n in hh.columns]
-    hm_ = hh[(hh["SubmissionDate_dt"] >= start) & (hh["SubmissionDate_dt"] < end) & hh["complete"] & (hh["resp"] == "2")]
-    straight = pd.Series(dtype=float)
-    if lik and len(hm_):
-        X = hm_[lik]
-        n_ans = X.notna().sum(axis=1)
-        straight = X.apply(lambda row: row.value_counts().iloc[0] / max(row.notna().sum(), 1), axis=1)[n_ans >= 20]
-        team_avg = float(straight.mean())
-        key_to_all = dict(zip(allf["KEY"], allf.index))
-        for ih, share in straight.items():
-            if share >= STRAIGHT_SHARE:
-                ai = key_to_all.get(hh.at[ih, "KEY"])
-                if ai is not None:
-                    add(ai, 17, "Same answer to most attitude questions", RED,
-                        f"{share:.0%} of the {int(n_ans[ih])} attitude (agree / likely / safe) answers in this mother "
-                        f"form are the same option. Mother forms across the team average {team_avg:.0%}.")
-
-    # Enumerator-level patterns (not single-form proof)
+    # Enumerator-level pattern: typed interview time against SurveyCTO time
     pat = []
-    typed_df = pd.DataFrame(typed_rows, columns=["enum", "hard", "bad", "typed", "screen", "survey", "resp"])
-    g_win = gl[(gl["SubmissionDate_dt"] >= start) & (gl["SubmissionDate_dt"] < end) & gl["complete"]].copy()
-    wcols = [f"word{k}" for k in range(1, 73) if f"word{k}" in gl.columns]
-    if wcols:
-        g_win["perfect"] = (g_win[wcols].apply(pd.to_numeric, errors="coerce") == 1).sum(axis=1) == len(wcols)
-    g_win["studying"] = pd.to_numeric(g_win.get("currently_studying"), errors="coerce")
-    hm_en = hm_["enum"] if len(hm_) else pd.Series(dtype=str)
+    typed_df = pd.DataFrame(typed_rows, columns=["enum", "bad", "typed", "screen", "survey", "resp"])
     for en in sorted(W["enum"].unique()):
         t_ = typed_df[typed_df["enum"] == en]
         floor_ = np.where(t_["survey"] == "Girls", GIRLS_FLOOR, np.where(t_["resp"] == "2", HH_FLOOR["2"], HH_FLOOR["1"]))
-        g_ = g_win[g_win["enum"] == en]
-        out_ = g_[g_["studying"] == 0]
-        in_ = g_[g_["studying"] == 1]
-        st_ = straight[[ix for ix in straight.index if hm_en.get(ix) == en]] if len(straight) else straight
         pat.append({
             "Enumerator": en,
             "Complete forms with typed times (tablet clock OK)": len(t_),
-            "Typed time impossible": int(t_["hard"].sum()),
-            "Typed time impossible or runs into next household": int(t_["bad"].sum()),
-            "% typed time made up (either)": round(100 * t_["bad"].mean(), 0) if len(t_) else None,
+            "Typed time runs into next household": int(t_["bad"].sum()),
+            "% typed time runs into next household": round(100 * t_["bad"].mean(), 0) if len(t_) else None,
             "Median typed minutes": round(t_["typed"].median(), 1) if len(t_) else None,
-            "Median screen minutes": round(t_["screen"].median(), 1) if len(t_) else None,
-            "Under the minimum on screen time": int((t_["screen"] < floor_).sum()) if len(t_) else 0,
-            "Out-of-school girls tested": len(out_),
-            "% out-of-school girls with all 72 words correct": round(100 * out_["perfect"].mean(), 0) if len(out_) and "perfect" in out_ else None,
-            "% in-school girls with all 72 words correct": round(100 * in_["perfect"].mean(), 0) if len(in_) and "perfect" in in_ else None,
-            "Mother forms: % attitude answers that are the same option (average)": round(100 * st_.mean(), 0) if len(st_) else None,
+            "Median SurveyCTO minutes": round(t_["screen"].median(), 1) if len(t_) else None,
+            "Under the minimum on SurveyCTO time": int((t_["screen"] < floor_).sum()) if len(t_) else 0,
         })
     patterns_df = pd.DataFrame(pat)
 
@@ -813,76 +737,6 @@ def main() -> None:
                 if ai is not None:
                     add(ai, 18, "Dead or absent parent recorded as present", strength,
                         f"In {src}, the girl's {parent} {REASON[rc]}. Yet in this form the {parent} {what}.")
-
-    # 19 Impossible birth date or age (date never asked, or left on the tablet's default)
-    for ih, r in hh[in_win(hh)].iterrows():
-        bits = []
-        iv = r["starttime_dt"]
-        for k in range(1, 15):
-            dob = pd.to_datetime(r.get(f"dob_sibling_{k}"), format="%b %d, %Y", errors="coerce")
-            age = pd.to_numeric(r.get(f"age_sibling_{k}"), errors="coerce")
-            rel = pd.to_numeric(r.get(f"relation_sibling_{k}"), errors="coerce")
-            who = "the listed girl" if rel == 3 else f"sibling {k}"
-            if pd.notna(dob) and pd.notna(iv) and dob.date() > iv.date():
-                bits.append(f"{who} has date of birth {dob:%d %b %Y}, after the interview date")
-            elif pd.notna(dob) and pd.notna(iv) and dob.date() == iv.date():
-                bits.append(f"{who} has date of birth {dob:%d %b %Y}, the interview day itself (the tablet's default date was never changed)")
-            elif rel == 3 and pd.notna(age) and age < 6:
-                bits.append(f"the listed girl's date of birth gives age {age:.1f} years, but she is a school-age girl in the sample")
-        for k in range(1, 12):
-            age = pd.to_numeric(r.get(f"age_{k}"), errors="coerce")
-            rel = pd.to_numeric(r.get(f"relation_{k}"), errors="coerce")
-            if pd.notna(age) and rel in (1, 2) and age < 12:
-                bits.append(f"household member {k} is the girl's {'father' if rel == 1 else 'mother'} but is aged {age:.1f}")
-        if bits:
-            ai = key_to_all.get(r["KEY"])
-            if ai is not None:
-                add(ai, 19, "Impossible birth date or age", IMPOSSIBLE, "In the roster, " + "; ".join(bits) + ".")
-
-    # 20 Same parent interviewed twice at the same time (two sisters' households, two enumerators)
-    # Sisters must be proven, not guessed from a similar father name ("Hadiyat Ullah" is not "Kafiyat Ullah"):
-    # shared primary phone, or 2+ shared sibling names, or the exact same father name with listed homes <= 100 m apart.
-    sib_names: dict[str, set[str]] = defaultdict(set)
-    for _, r in hh.iterrows():
-        for k in range(1, 15):
-            nm, rel = r.get(f"name_sibling_{k}"), pd.to_numeric(r.get(f"relation_sibling_{k}"), errors="coerce")
-            if pd.notna(nm) and rel != 3:
-                x = re.sub(r"[^a-z]", "", str(nm).lower())
-                if len(x) >= 3:
-                    sib_names[r["girl"]].add(x)
-
-    def proven_sisters(a_, b_) -> bool:
-        ga, gb = a_["girl"], b_["girl"]
-        if phones.get(ga, set()) & phones.get(gb, set()):
-            return True
-        if len(sib_names.get(ga, set()) & sib_names.get(gb, set())) >= 2:
-            return True
-        if norm_name(a_["father"]) and norm_name(a_["father"]) == norm_name(b_["father"]) and \
-                pd.notna(a_["home_lat"]) and pd.notna(b_["home_lat"]):
-            return hav(a_["home_lat"], a_["home_lon"], b_["home_lat"], b_["home_lon"]) <= 100
-        return False
-
-    hc = W[(W["survey"] == "HH") & W["complete"] & W["clock_ok"]]
-    for (vc, rp), grp in hc.groupby(["vcode", "resp"]):
-        recs = list(grp.index)
-        for x_ in range(len(recs)):
-            for y_ in range(x_ + 1, len(recs)):
-                a_, b_ = allf.loc[recs[x_]], allf.loc[recs[y_]]
-                if a_["girl"] == b_["girl"] or a_["deviceid"] == b_["deviceid"]:
-                    continue
-                if not proven_sisters(a_, b_):
-                    continue
-                a0, a1 = a_["starttime_dt"], a_["starttime_dt"] + pd.Timedelta(minutes=a_["active_min"] or 0)
-                b0, b1 = b_["starttime_dt"], b_["starttime_dt"] + pd.Timedelta(minutes=b_["active_min"] or 0)
-                ov = (min(a1, b1) - max(a0, b0)).total_seconds() / 60
-                if ov < 10:
-                    continue
-                who = RESP_LABEL.get(rp, "parent").lower()
-                for me, ot in ((recs[x_], b_), (recs[y_], a_)):
-                    add(me, 20, "Same parent interviewed twice at the same time", RED,
-                        f"The same {who} (father's name {a_['father']}) was also being interviewed by {ot['enum']} for "
-                        f"this girl's sister {ot['girlname_label']}, started {fmt_dt(ot['starttime_dt'])} for "
-                        f"{ot['active_min']:.0f} min. The two interviews overlap by {ov:.0f} min.")
 
     # ---------------------------------------------------------------- outputs
     cases_df = pd.DataFrame(cases)
@@ -951,19 +805,22 @@ def main() -> None:
                                  "Back-check a sample of these girls by phone."})
     village_df = pd.DataFrame(vrows)
 
-    # One-spot clusters summary
-    spot_df = pd.DataFrame()
+    # One-spot summary (spots from check 6)
+    spot_df, spot_forms_df = pd.DataFrame(), pd.DataFrame()
     if spot_rows:
-        s = allf.loc[spot_rows]
-        spot_df = (s.groupby("village_label")
-                   .agg(Forms=("KEY", "size"), Girls=("girl", "nunique"),
-                        Enumerators=("enum", lambda x: ", ".join(sorted(set(x)))),
-                        First=("SubmissionDate_dt", "min"), Last=("SubmissionDate_dt", "max"),
-                        **{"Median distance to listed home (m)": ("d_home", "median")})
-                   .reset_index().rename(columns={"village_label": "Village"}))
-        spot_df["First"] = spot_df["First"].dt.strftime("%d-%b")
-        spot_df["Last"] = spot_df["Last"].dt.strftime("%d-%b")
-        spot_df["Median distance to listed home (m)"] = spot_df["Median distance to listed home (m)"].round(0)
+        s = allf.loc[spot_rows].assign(spot=[spot_of[i] for i in spot_rows])
+        rows, labels = [], {}
+        for c, g in sorted(s.groupby("spot"), key=lambda t: -len(t[1])):
+            vil = " / ".join(sorted(set(g["village_label"])))
+            n = sum(1 for v in labels.values() if v.split(" (spot")[0] == vil)
+            labels[c] = vil if n == 0 else f"{vil} (spot {n + 1})"
+            rows.append({"Spot": labels[c], "Girls": g["girl"].nunique(), "Forms": len(g),
+                         "Enumerators": ", ".join(sorted(set(g["enum"]))),
+                         "First": g["SubmissionDate_dt"].min().strftime("%d-%b"),
+                         "Last": g["SubmissionDate_dt"].max().strftime("%d-%b"),
+                         "Nearest home (m)": round(g["d_home"].min()), "Farthest home (m)": round(g["d_home"].max())})
+        spot_df = pd.DataFrame(rows)
+        spot_forms_df = pd.DataFrame({"KEY": s["KEY"], "Spot": s["spot"].map(labels)})
 
     # Tablet clock summary
     clk = W[~W["clock_ok"]].copy()
@@ -981,26 +838,22 @@ def main() -> None:
 
     # Check definitions
     defs = [
-        (1, "Tablet date/time changed", f"{IMPOSSIBLE} / {RED}", f"Tablet start or finish time is after the server already received the form, the end is before the start, or the form was open longer than start-to-end. Only possible if the tablet date/time was changed. Impossible when the shift is {CLOCK_BIG_SHIFT_H:.0f}+ hours or the time went backwards; Red flag for a shift of a few hours (could be a wrong time zone). Times on these forms cannot be trusted."),
-        (2, "Too fast", f"{IMPOSSIBLE} / {RED}", f"Complete interview where both the screen time and the typed start/end are under the minimum (father/caregiver {HH_FLOOR['1']:.0f} min, mother {HH_FLOOR['2']:.0f} min, girls {GIRLS_FLOOR:.0f} min), the same rule as the daily DQA. Impossible when screen time is also under {IMPOSSIBLE_SHARE:.0%} of the minimum. Also a Red flag: under {SHORT_SCREEN_MIN:.0f} min on screen although the typed times are longer."),
+        (1, "Tablet time changed, interview made to look longer", IMPOSSIBLE, f"The tablet date or time was changed by hand (a form started or finished after the server already had it, ended before it started, or was open longer than start-to-end), AND SurveyCTO counted less than the minimum while the typed interview time reaches it (up to {TYPED_MAX_MIN:.0f} min; longer typed times are entry errors)."),
+        (2, "Too fast", f"{IMPOSSIBLE} / {RED}", f"Impossible: complete interview where both the SurveyCTO time and the typed start/end are below the minimum (father/caregiver {HH_FLOOR['1']:.0f} min, mother {HH_FLOOR['2']:.0f} min, girls {GIRLS_FLOOR:.0f} min). Red flag: below the minimum with no typed time, or under {SHORT_SCREEN_MIN:.0f} min on screen although the typed time is longer."),
         (3, "Many speed warnings", RED, f"SurveyCTO speed warnings at or above {SPEED_WARN['HH']} (HH) / {SPEED_WARN['Girls']} (Girls)."),
         (4, "GPS moved during interview", RED, f"First and last precise GPS of the same form are {GPS_JUMP_M / 1000:.0f} km or more apart (one stray reading ignored)."),
         (5, "Not at the girl's home", RED, f"Precise interview GPS {VILLAGE_FAR_M / 1000:.0f} km+ from the middle of the village's other interviews, or {HOME_FAR_M / 1000:.0f} km+ from the girl's listed home (where the rest of the village matches the listing)."),
-        (6, "Many homes at one spot", RED, f"Interview recorded within {SPOT_RADIUS_M} m of {SPOT_MIN_OTHERS}+ other households whose homes are {SPOT_HOMES_APART_M} m+ apart, and away from this girl's own home. Households were called to one place, or forms were filled sitting in one place."),
+        (6, "Away from home, at one spot", RED, f"Girls from {SPOT_MIN_HOUSEHOLDS}+ households interviewed at one spot (forms within {SPOT_RADIUS_M} m of each other), each {SPOT_MIN_FROM_HOME_M} m+ from her own listed home. Households were called to one place, or forms were filled sitting in one place."),
         (7, "HH and Girls forms far apart", RED, f"Two forms for the same girl (father, mother, girl) recorded {PAIR_FAR_M / 1000:.0f} km+ apart."),
         (8, "Impossible travel", IMPOSSIBLE, f"Next interview by the same enumerator started too soon for the distance ({TRAVEL_MIN_KM:.0f} km+ at over {TRAVEL_MAX_KMH:.0f} km/h). Only forms with correct tablet time."),
         (9, "Two tablets at the same time", IMPOSSIBLE, f"Same enumerator has forms open on two tablets at the same time ({OVERLAP_MIN:.0f}+ min overlap)."),
-        (10, "Another enumerator's tablet", RED, "Form filed on a tablet that is mainly used by another enumerator. Someone else may have filled it."),
-        (11, "Copied answers", RED, f"Two complete forms from different households (different father and phone) with the same respondent type share {SIM['HH'][0]:.0%}+ (HH) / {SIM['Girls'][0]:.0%}+ (Girls) identical answers, and the match is in the top 0.5% for that respondent type. Sisters from one household are left out."),
+        (10, "Another enumerator's tablet", RED, "Form sent from a tablet mainly used by another enumerator, on a day when the named enumerator sent no form from her own tablet and the tablet's owner also sent her own forms from it."),
         (12, "Same phone for different households", RED, "The same primary phone number is recorded for households with different fathers."),
         (13, "Reading test record contradicts itself", RED, "The 72 word marks, the last word read and the 'incorrect' total disagree by 5+ words. Some enumerators misuse the last-word and incorrect fields, so this is not proof on its own."),
         (14, "Same girl interviewed twice", RED, "Two or more complete forms for the same girl and the same respondent."),
         (15, "Night interview", RED, "Started between 21:00 and 05:00 on a tablet with correct time."),
-        (16, "Typed interview time made up", f"{IMPOSSIBLE} / {RED}", "The interview start/end the enumerator typed into the form cannot be true. Impossible: it ends before the form was opened, or after the form was finished or sent. Red flag: it runs 10+ min into the time the next household's form was already open on the same tablet. Only tablets with correct time; a typed time between 00:00 and 05:59 is read as PM."),
-        (17, "Same answer to most attitude questions", RED, f"In a mother form, {STRAIGHT_SHARE:.0%}+ of the agree/likely/safe-type answers are the same option (straightlining)."),
+        (16, "Typed time runs into the next household", RED, "The typed interview end runs 10+ min into the time the next household's form was already open on the same tablet. Only tablets with correct time; a typed time between 00:00 and 05:59 (AM/PM slip) and a form first opened at night are not used."),
         (18, "Dead or absent parent recorded as present", f"{IMPOSSIBLE} / {RED}", "A form says the girl's father or mother has passed away, lives in another country or lives in another city, yet a form for the same girl records that parent as present in the room or as the respondent. Impossible for a parent who has passed away; Red flag for one living abroad (within 3 days) or in another city (same day)."),
-        (19, "Impossible birth date or age", IMPOSSIBLE, "A date of birth after the interview, a date of birth equal to the interview day (the tablet's default never changed), a listed girl younger than 6, or a parent younger than 12."),
-        (20, "Same parent interviewed twice at the same time", RED, "Two sisters' households (same village, same father): the same mother or father was interviewed by two enumerators on two tablets at overlapping times (10+ min)."),
     ]
     counts = cases_df.groupby("Check #").agg(Cases=("KEY", "size"), Forms=("KEY", "nunique"),
                                              Enumerators=("Enumerator", "nunique"))
@@ -1034,8 +887,9 @@ def main() -> None:
             village_df.to_excel(xw, "Village GPS mismatch", index=False)
         if not spot_df.empty:
             spot_df.to_excel(xw, "One-spot villages", index=False)
-        if not clk_df.empty:
-            clk_df.to_excel(xw, "Tablet clock", index=False)
+        if not spot_forms_df.empty:
+            spot_forms_df.to_excel(xw, sheet_name="One-spot forms", index=False)
+
     style(out)
     print(f"Wrote {out}")
     print(head.to_string(index=False, header=False))

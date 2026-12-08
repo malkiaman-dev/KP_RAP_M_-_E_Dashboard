@@ -41,12 +41,17 @@ export interface HhGirlsProgressReportMetrics {
   completionByDistrict: { district: string; completed: number; total: number; rate: number }[];
 }
 
+/** @param district Districts in scope (sets the target); empty = all districts. */
 export function computeHhGirlsProgressReportMetrics(
   household: HhGirlsRow[],
   girls: HhGirlsRow[],
-  basis: HhGirlsProgressBasis = "completed"
+  basis: HhGirlsProgressBasis = "completed",
+  district: readonly string[] = []
 ): HhGirlsProgressReportMetrics {
-  const m = applyHhGirlsProgressBasis(computeHhGirlsMetrics(household, girls), basis);
+  const m = applyHhGirlsProgressBasis(
+    computeHhGirlsMetrics(household, girls, { district }),
+    basis
+  );
   const uniqueGirls = m.core.uniqueGirls;
   const completed = m.core.completedHouseholds;
 

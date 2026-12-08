@@ -20,7 +20,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { HhGirlsMetrics } from "@/lib/data/hh-girls-metrics";
 import type { HhGirlsExportRow } from "@/lib/data/hh-girls-revisit";
-import { downloadHhGirlsExcel } from "@/lib/export/hh-girls-excel";
+import { downloadHhGirlsRevisitExcel } from "@/lib/export/hh-girls-excel";
 
 type Detail = NonNullable<HhGirlsMetrics["revisitDetail"]>;
 
@@ -98,19 +98,19 @@ const cards: (CardConfig & {
   {
     label: "Not Found",
     exportLabel: "permanently-not-found",
-    hint: "Permanently not found: still unavailable after the last revisit allowed (father after attempt 2; mother / girl / caretaker after attempt 3), or found on a revisit to be permanently away (another city / country, passed away)",
+    hint: "Permanently not found: still unavailable after the last revisit allowed (father after attempt 2; mother / girl after attempt 3), or found on a revisit to be permanently away (another city / country, passed away)",
     icon: UserX,
     color: "text-red-500",
     group: "all",
     value: (d) => d.notFoundAfter2nd + d.notFoundAfter3rd,
     getList: (d) => [...d.lists.notFoundAfter2nd, ...d.lists.notFoundAfter3rd],
     hoverDetail: (d) =>
-      `Father after attempt 2: ${d.notFoundAfter2nd} · mother / girl / caretaker after attempt 3: ${d.notFoundAfter3rd}`,
+      `Father after attempt 2: ${d.notFoundAfter2nd} · mother / girl after attempt 3: ${d.notFoundAfter3rd}`,
   },
   {
     label: "Revisit Needed",
     exportLabel: "2nd-revisit-needed",
-    hint: "Not found on the 1st revisit (attempt 2) and the 2nd revisit (attempt 3) is not done yet. Mother / girl / caretaker only (father max is 1 revisit)",
+    hint: "Not found on the 1st revisit (attempt 2) and the 2nd revisit (attempt 3) is not done yet. Mother / girl only (father max is 1 revisit)",
     icon: Target,
     color: "text-orange-600",
     group: "2nd",
@@ -156,7 +156,7 @@ const columns: { group: Exclude<Group, "all">; heading: string }[] = [
 
 function downloadCardList(rows: HhGirlsExportRow[], exportLabel: string) {
   const date = new Date().toISOString().slice(0, 10);
-  downloadHhGirlsExcel(rows, `hh-girls-follow-up-${exportLabel}-${date}.xlsx`);
+  downloadHhGirlsRevisitExcel(rows, `hh-girls-follow-up-${exportLabel}-${date}.xlsx`);
 }
 
 function toHalf(card: CardConfig, d: Detail): StatCardHalf {
@@ -231,12 +231,13 @@ export function HhGirlsRevisitSection({
           </div>
           {expanded && (
             <p className="mt-1 text-[10px] text-muted-foreground">
-              Each survey slot (father / mother / caretaker / girl) not found on
-              a visit (temporarily unavailable) needs the next revisit.
+              Each survey slot (father / mother / girl) not found on a visit
+              (temporarily unavailable) needs the next revisit.
               Revisit Needed = still to be done; Revisited = that attempt was
               submitted; Completed = found and completed on it. Not found on the 1st revisit → counted in the
-              2nd revisit column. Father: 1 revisit · mother/caretaker/girl: up
-              to 2. Girl codes 1/4 only. Click any card to download Excel.
+              2nd revisit column. Father: 1 revisit · mother/girl: up to 2.
+              Girl codes 1/4 only. Caretaker: no revisit (not in the protocol).
+              Click any card to download Excel.
             </p>
           )}
         </div>

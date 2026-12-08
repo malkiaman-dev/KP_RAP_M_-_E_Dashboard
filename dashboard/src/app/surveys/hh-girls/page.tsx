@@ -94,7 +94,9 @@ export default function HhGirlsSurveyPage() {
             data.allGirls,
             deferredFilters
           );
-          return computeHhGirlsMetrics(household, girls);
+          return computeHhGirlsMetrics(household, girls, {
+            district: deferredFilters.district,
+          });
         })();
 
     if (exports && isFieldPeriodDefault) {
@@ -245,7 +247,7 @@ export default function HhGirlsSurveyPage() {
             Father permanently unavailable → mother + girl. Both permanently
             unavailable → caretaker + girl. Parent temporary unavailability
             blocks until required revisits succeed (father: attempt 2;
-            mother/caretaker/girl: attempts 2–3).
+            mother/girl: attempts 2–3). Caretaker: no revisit.
           </p>
         </div>
         <div className="rounded-2xl border border-teal/20 bg-gradient-to-br from-teal/5 via-card to-card p-5">

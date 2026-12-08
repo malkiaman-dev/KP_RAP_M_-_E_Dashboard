@@ -25,13 +25,15 @@ export const TEMPORARY_PARENT_UNAVAILABLE_CODES = new Set(["1", "2", "6"]);
  * Attempt 1 = first visit · Attempt 2 = 1st revisit · Attempt 3 = 2nd revisit.
  *
  * Father: 1 revisit → max attempt 2
- * Mother / caretaker / girl: up to 2 revisits → max attempt 3
+ * Mother / girl: up to 2 revisits → max attempt 3
+ * Caretaker: no revisit. No protocol document (KPRAP protocol, QA workplan,
+ * survey instructions, SurveyCTO form) sets one, so a caretaker not available
+ * leaves the household incomplete with nothing left to revisit.
  */
 export const MAX_ATTEMPTS_BY_SLOT = {
   father: 2,
   mother: 3,
   girls: 3,
-  caretaker: 3,
 } as const;
 
 /** Revisits after the first visit (attempt − 1). */
@@ -39,7 +41,6 @@ export const REQUIRED_REVISITS_BY_SLOT = {
   father: 1,
   mother: 2,
   girls: 2,
-  caretaker: 2,
 } as const;
 
 export type HhGirlsRevisitSlot = keyof typeof MAX_ATTEMPTS_BY_SLOT;

@@ -57,9 +57,19 @@ export interface HhGirlsExportRow {
   childConsent?: string;
   girlsSurveyKeyId?: string;
   girlsSurveyDate?: string;
+  /** KPI "not available" exports: the unavailability code and its meaning. */
   unavailableCode?: string;
   unavailableReason?: string;
   unavailableOther?: string;
+  /** Revisit exports only, e.g. "2nd attempt (1st revisit)". */
+  revisitStage?: string;
+  /** Revisit exports only: "Still needed", "Completed", "Consent refused", … */
+  revisitResult?: string;
+  /** Revisit exports only: consent of the person revisited, not the form's respondent. */
+  revisitConsent?: string;
+  /** Revisit exports only: why each parent was not at home, from the HH form. */
+  motherUnavailabilityReason?: string;
+  fatherUnavailabilityReason?: string;
 }
 
 export type HhGirlsRevisitListKey =
@@ -173,55 +183,86 @@ function revisitForLabel(slot: HhGirlsSurveySlot): string {
   return "Girl";
 }
 
-/** Reason a slot could not be completed, sourced from that submission's own answers. */
-function revisitReason(
-  row: HhGirlsRow,
-  slot: HhGirlsSurveySlot
-): { code: string; reason: string; other: string } {
-  if (slot === "father") {
-    const code = (row.father_unavailable1 || "").trim();
-    return {
-      code,
-      reason: parentUnavailableLabel(code),
-      other: (row.father_unavailable_other || "").trim(),
-    };
-  }
-  if (slot === "mother") {
-    const code = (row.mother_unavailable1 || "").trim();
-    return {
-      code,
-      reason: parentUnavailableLabel(code),
-      other: (row.mother_unavailable_other || "").trim(),
-    };
-  }
-  if (slot === "girls") {
-    const code = (row.girl_available_reason || "").trim();
-    return {
-      code,
-      reason: girlUnavailableLabel(code),
-      other: (row.girl_available_reason_other || "").trim(),
-    };
-  }
-  return { code: "", reason: "", other: "" };
+/**
+ * Why the person revisited was not interviewed, from that submission's own
+ * answers, e.g. "Other (specify) — He is disabled cannot talk".
+ */
+function revisitReason(row: HhGirlsRow, slot: HhGirlsRevisitSlot): string {
+  const [label, other] =
+    slot === "father"
+      ? [parentUnavailableLabel(row.father_unavailable1), row.father_unavailable_other]
+      : slot === "mother"
+        ? [parentUnavailableLabel(row.mother_unavailable1), row.mother_unavailable_other]
+        : [girlUnavailableLabel(row.girl_available_reason), row.girl_available_reason_other];
+  const extra = (other || "").trim();
+  return label && extra ? `${label} — ${extra}` : label;
 }
 
+/** Consent of the person revisited (not whoever answered the form). */
+function revisitConsentText(row: HhGirlsRow, slot: HhGirlsRevisitSlot): string {
+  if (slot === "girls") {
+    if (row.parental_consent_agree === "0") return "Parent refused";
+    if (row.child_consent_agree === "0") return "Girl refused";
+    if (row.parental_consent_agree === "1" && row.child_consent_agree === "1") {
+      return "Agreed";
+    }
+    return "";
+  }
+  const v = slot === "father" ? row.agree_consent_father : row.agree_consent_mother;
+  if (v === "1") return "Agreed";
+  if (v === "0") return "Refused";
+  return "";
+}
+
+/** HH `available`: "1" father, "2" mother, "1 2" both, "3" neither. */
+function parentMarkedAvailable(row: HhGirlsRow, code: "1" | "2"): boolean {
+  return (row.available || "").trim().split(/\s+/).includes(code);
+}
+
+/** Why a parent was not at home on this HH form, e.g. "Lives in another city". */
+function parentUnavailabilityText(
+  row: HhGirlsRow | undefined,
+  role: "father" | "mother"
+): string {
+  if (!row) return "";
+  const code = (
+    (role === "father" ? row.father_unavailable1 : row.mother_unavailable1) || ""
+  ).trim();
+  const other = (
+    (role === "father"
+      ? row.father_unavailable_other
+      : row.mother_unavailable_other) || ""
+  ).trim();
+  if (code) {
+    const label = parentUnavailableLabel(code);
+    return other ? `${label} — ${other}` : label;
+  }
+  return parentMarkedAvailable(row, role === "father" ? "1" : "2")
+    ? "Available"
+    : "";
+}
+
+/**
+ * @param hhRow HH form the parent columns are read from: the row
+ *   itself for HH slots, the girl's latest HH form for the girls survey.
+ */
 function toRevisitExportRow(
   row: HhGirlsRow,
-  slot: HhGirlsSurveySlot,
-  category: string
+  slot: HhGirlsRevisitSlot,
+  category: string,
+  hhRow: HhGirlsRow | undefined
 ): HhGirlsExportRow {
   const base = toHhGirlsExportRow(row, category);
   const who = revisitForLabel(slot);
-  const { code, reason, other } = revisitReason(row, slot);
   return {
     ...base,
     surveyType: slotLabel(slot),
     revisitFor: who,
     category: category.startsWith(who) ? category : `${who} revisit · ${category}`,
-    unavailableCode: code,
-    unavailableReason: reason,
-    unavailableOther: other,
-    exportReason: other ? `${reason} — ${other}` : reason,
+    revisitConsent: revisitConsentText(row, slot),
+    exportReason: revisitReason(row, slot),
+    motherUnavailabilityReason: parentUnavailabilityText(hhRow, "mother"),
+    fatherUnavailabilityReason: parentUnavailabilityText(hhRow, "father"),
   };
 }
 
@@ -283,7 +324,7 @@ function availabilityLabel(row: HhGirlsRow): string {
 function caretakerSlotStatusLabel(hhSubs: HhGirlsRow[]): string {
   if (isCaretakerSurveyComplete(hhSubs)) return "Interviewed (complete)";
   if (isCaretakerMarkedUnavailable(hhSubs)) {
-    return "Not available — revisit pending";
+    return "Not available (no revisit)";
   }
   const father = analyzeParentSlot(hhSubs, "father");
   const mother = analyzeParentSlot(hhSubs, "mother");
@@ -440,7 +481,7 @@ export function toHhGirlsExportRow(
 
 function priorAttemptRequiresRevisit(
   row: HhGirlsRow,
-  slot: HhGirlsSurveySlot
+  slot: HhGirlsRevisitSlot
 ): boolean {
   if (slot === "girls") {
     return isTemporaryGirlUnavailable(
@@ -451,16 +492,10 @@ function priorAttemptRequiresRevisit(
   if (slot === "father") {
     return isTemporaryParentUnavailable(row.father_unavailable1);
   }
-  if (slot === "mother") {
-    return isTemporaryParentUnavailable(row.mother_unavailable1);
-  }
-  if (slot === "caretaker") {
-    return (row.available_caretaker || "").trim() === "0";
-  }
-  return false;
+  return isTemporaryParentUnavailable(row.mother_unavailable1);
 }
 
-function isSlotComplete(row: HhGirlsRow, slot: HhGirlsSurveySlot): boolean {
+function isSlotComplete(row: HhGirlsRow, slot: HhGirlsRevisitSlot): boolean {
   if (slot === "girls") {
     return (
       row.girl_available === "1" &&
@@ -473,23 +508,19 @@ function isSlotComplete(row: HhGirlsRow, slot: HhGirlsSurveySlot): boolean {
       isMotherRespondent(row.respondent) && row.agree_consent_mother === "1"
     );
   }
-  if (slot === "father") {
-    return (
-      isFatherRespondent(row.respondent) && row.agree_consent_father === "1"
-    );
-  }
-  if (slot === "caretaker") {
-    return (
-      isCaretakerRespondent(row) && row.agree_consent_caregiver === "1"
-    );
-  }
-  return false;
+  return (
+    isFatherRespondent(row.respondent) && row.agree_consent_father === "1"
+  );
 }
 
-function slotKey(girl: string, slot: HhGirlsSurveySlot): string {
+function slotKey(girl: string, slot: HhGirlsRevisitSlot): string {
   return `${girl}|${slot}`;
 }
 
+/**
+ * Submissions per girl for each slot that can be revisited: father, mother and
+ * girl. The caretaker has no revisit under the protocol, so it is not a slot.
+ */
 function groupSlotSubmissions(
   household: HhGirlsRow[],
   girls: HhGirlsRow[]
@@ -527,30 +558,6 @@ function groupSlotSubmissions(
       groups.set(slotKey(girl, "mother"), motherSlot);
     }
 
-    const caretakerRows = hhRows.filter((r) => isCaretakerRespondent(r));
-    const fatherStatus = analyzeParentSlot(hhRows, "father");
-    const motherStatus = analyzeParentSlot(hhRows, "mother");
-    const bothParentsPermanent =
-      fatherStatus.isPermanentlyUnavailable &&
-      motherStatus.isPermanentlyUnavailable;
-    const caretakerProxyRows = hhRows.filter(
-      (r) => (r.available_caretaker || "").trim() === "0"
-    );
-    if (caretakerRows.length > 0) {
-      groups.set(slotKey(girl, "caretaker"), caretakerRows);
-    } else if (
-      bothParentsPermanent &&
-      !isCaretakerSurveyComplete(hhRows) &&
-      (caretakerProxyRows.length > 0 || hhRows.length > 0)
-    ) {
-      groups.set(
-        slotKey(girl, "caretaker"),
-        caretakerProxyRows.length > 0
-          ? caretakerProxyRows
-          : [hhRows[hhRows.length - 1]!]
-      );
-    }
-
     if (gsRows.length > 0) {
       groups.set(slotKey(girl, "girls"), gsRows);
     }
@@ -578,14 +585,14 @@ function latestSubmissionForAttempt(
 
 function slotIsComplete(
   subs: HhGirlsRow[],
-  slot: HhGirlsSurveySlot
+  slot: HhGirlsRevisitSlot
 ): boolean {
   return subs.some((row) => isSlotComplete(row, slot));
 }
 
 function slotPendingRevisit(
   subs: HhGirlsRow[],
-  slot: HhGirlsSurveySlot
+  slot: HhGirlsRevisitSlot
 ): HhGirlsPendingRevisit | null {
   if (slotIsComplete(subs, slot)) return null;
   const attempts = [...new Set(subs.map(parseAttempt))].sort((a, b) => a - b);
@@ -594,31 +601,25 @@ function slotPendingRevisit(
   if (!latest) return null;
   if (!priorAttemptRequiresRevisit(latest, slot)) return null;
 
-  const revisitSlot = slot as HhGirlsRevisitSlot;
-  const maxAllowed = maxAttemptForSlot(revisitSlot);
-  if (maxAttempt >= maxAllowed) return null;
+  if (maxAttempt >= maxAttemptForSlot(slot)) return null;
 
   if (maxAttempt === 1) return "2nd";
   if (maxAttempt === 2) return "3rd";
   return null;
 }
 
-function isPermanentlyAway(row: HhGirlsRow, slot: HhGirlsSurveySlot): boolean {
+function isPermanentlyAway(row: HhGirlsRow, slot: HhGirlsRevisitSlot): boolean {
   if (slot === "father") return isPermanentParentUnavailable(row.father_unavailable1);
   if (slot === "mother") return isPermanentParentUnavailable(row.mother_unavailable1);
-  if (slot === "girls") {
-    return row.girl_available === "0" && isPermanentGirlUnavailable(row.girl_available_reason);
-  }
-  return false;
+  return row.girl_available === "0" && isPermanentGirlUnavailable(row.girl_available_reason);
 }
 
-function isSlotConsentRefused(row: HhGirlsRow, slot: HhGirlsSurveySlot): boolean {
+function isSlotConsentRefused(row: HhGirlsRow, slot: HhGirlsRevisitSlot): boolean {
   if (slot === "girls") {
     return row.parental_consent_agree === "0" || row.child_consent_agree === "0";
   }
   if (slot === "father") return row.agree_consent_father === "0";
-  if (slot === "mother") return row.agree_consent_mother === "0";
-  return row.agree_consent_caregiver === "0";
+  return row.agree_consent_mother === "0";
 }
 
 /**
@@ -628,19 +629,25 @@ function isSlotConsentRefused(row: HhGirlsRow, slot: HhGirlsSurveySlot): boolean
  */
 function revisitOutcome(
   row: HhGirlsRow,
-  slot: HhGirlsSurveySlot,
+  slot: HhGirlsRevisitSlot,
   attempt: number
 ): RevisitOutcome {
   if (isSlotComplete(row, slot)) return "completed";
   if (isPermanentlyAway(row, slot)) return "notFound";
   if (priorAttemptRequiresRevisit(row, slot)) {
-    return attempt < maxAttemptForSlot(slot as HhGirlsRevisitSlot)
-      ? "nextAttempt"
-      : "notFound";
+    return attempt < maxAttemptForSlot(slot) ? "nextAttempt" : "notFound";
   }
   if (isSlotConsentRefused(row, slot)) return "consentRefused";
   return "other";
 }
+
+const REVISIT_OUTCOME_LABELS: Record<RevisitOutcome, string> = {
+  completed: "Completed",
+  notFound: "Not found (no revisit left)",
+  nextAttempt: "Not found (next revisit needed)",
+  consentRefused: "Consent refused",
+  other: "Not completed",
+};
 
 function emptyOutcomes(): Record<RevisitOutcome, number> {
   return { completed: 0, notFound: 0, nextAttempt: 0, consentRefused: 0, other: 0 };
@@ -671,29 +678,55 @@ export function computeHhGirlsRevisitDetail(
     (r) => parseAttempt(r) > 1
   ).length;
 
+  // Girls survey rows carry no parent fields: take them from the latest HH form.
+  const latestHhByGirl = new Map<string, HhGirlsRow>();
+  for (const r of household) {
+    if (!r.girl) continue;
+    const current = latestHhByGirl.get(r.girl);
+    if (
+      !current ||
+      submissionTimestamp(r.SubmissionDate) >=
+        submissionTimestamp(current.SubmissionDate)
+    ) {
+      latestHhByGirl.set(r.girl, r);
+    }
+  }
+  /** outcome omitted = the revisit is still to be done. */
+  const toRevisitRow = (
+    row: HhGirlsRow,
+    slot: HhGirlsRevisitSlot,
+    attempt: 2 | 3,
+    outcome?: RevisitOutcome
+  ) => {
+    const stage =
+      attempt === 2 ? "2nd attempt (1st revisit)" : "3rd attempt (2nd revisit)";
+    const exportRow = toRevisitExportRow(
+      row,
+      slot,
+      outcome ? stage : `${stage} still needed`,
+      slot === "girls" ? latestHhByGirl.get(row.girl || "") : row
+    );
+    exportRow.revisitStage = stage;
+    exportRow.revisitResult = outcome
+      ? REVISIT_OUTCOME_LABELS[outcome]
+      : "Still needed";
+    return exportRow;
+  };
+
   for (const [key, subs] of slotGroups.entries()) {
     const girl = subs[0]?.girl || "";
-    const slot = key.split("|")[1] as HhGirlsSurveySlot;
+    const slot = key.split("|")[1] as HhGirlsRevisitSlot;
     const pending = slotPendingRevisit(subs, slot);
 
     if (pending === "2nd") {
       revisitsNeed2nd += 1;
-      const row = subs[0]!;
-      const exportRow = toRevisitExportRow(
-        row,
-        slot,
-        `2nd attempt (1st revisit) still needed`
-      );
+      const exportRow = toRevisitRow(subs[0]!, slot, 2);
       lists.revisitsNeed2nd.push(exportRow);
       lists.revisitsNeedToBeDone.push(exportRow);
     } else if (pending === "3rd") {
       revisitsNeed3rd += 1;
       const row = latestSubmissionForAttempt(subs, 2) || subs[subs.length - 1]!;
-      const exportRow = toRevisitExportRow(
-        row,
-        slot,
-        `3rd attempt (2nd revisit) still needed`
-      );
+      const exportRow = toRevisitRow(row, slot, 3);
       lists.revisitsNeed3rd.push(exportRow);
       lists.revisitsNeedToBeDone.push(exportRow);
     }
@@ -701,14 +734,10 @@ export function computeHhGirlsRevisitDetail(
     const second = latestSubmissionForAttempt(subs, 2);
     if (second) {
       girls2ndRevisited += 1;
-      const exportRow = toRevisitExportRow(
-        second,
-        slot,
-        `2nd attempt (1st revisit)`
-      );
+      const outcome = revisitOutcome(second, slot, 2);
+      const exportRow = toRevisitRow(second, slot, 2, outcome);
       lists.girls2ndRevisited.push(exportRow);
       if (girl) revisitedGirls.set(girl, exportRow);
-      const outcome = revisitOutcome(second, slot, 2);
       revisit2Outcomes[outcome] += 1;
       if (outcome === "consentRefused") lists.consentRefusedOn2ndRevisit.push(exportRow);
       if (isSlotComplete(second, slot)) {
@@ -727,14 +756,10 @@ export function computeHhGirlsRevisitDetail(
     const third = latestSubmissionForAttempt(subs, 3);
     if (third) {
       girls3rdRevisited += 1;
-      const exportRow = toRevisitExportRow(
-        third,
-        slot,
-        `3rd attempt (2nd revisit)`
-      );
+      const outcome = revisitOutcome(third, slot, 3);
+      const exportRow = toRevisitRow(third, slot, 3, outcome);
       lists.girls3rdRevisited.push(exportRow);
       if (girl) revisitedGirls.set(girl, exportRow);
-      const outcome = revisitOutcome(third, slot, 3);
       revisit3Outcomes[outcome] += 1;
       if (outcome === "consentRefused") lists.consentRefusedOn3rdRevisit.push(exportRow);
       if (isSlotComplete(third, slot)) {

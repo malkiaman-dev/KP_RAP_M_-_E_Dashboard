@@ -1,7 +1,22 @@
+/**
+ * Completed household (HH + Girls) survey targets by district, set
+ * 8 Dec 2026. Keys match SurveyCTO district codes.
+ */
+const DISTRICT_HH_TARGETS = {
+  "1": 1806, // D.I. Khan
+  "2": 447, // Hangu
+  "3": 1566, // Lakki Marwat
+  "4": 125, // Torghar
+} as const;
+
 /** KPRAP protocol targets — district baseline / endline tracking targets. */
 export const PROTOCOL = {
-  /** Completed household survey target (N) */
-  HH_SURVEY_TARGET: 4038,
+  DISTRICT_HH_TARGETS,
+  /** Completed household survey target (N): sum of the district targets (3,944). */
+  HH_SURVEY_TARGET: Object.values(DISTRICT_HH_TARGETS).reduce(
+    (sum, n) => sum + n,
+    0
+  ),
   /**
    * District successful-tracking targets (Baseline = 2022-23 cohort,
    * Endline = 2023-24 new-sample cohort).
@@ -51,6 +66,16 @@ export const DAILY_HH_TARGET_PER_ENUMERATOR =
 /** HH + Girls forms per enumerator per working day (3×3) */
 export const DAILY_HH_FORMS_TARGET_PER_ENUMERATOR =
   PROTOCOL.DAILY_HH_FORMS_TARGET_PER_ENUMERATOR;
+
+/**
+ * Completed-household target for the selected districts (sum of their
+ * targets). No districts selected = all districts.
+ */
+export function hhSurveyTarget(districts: readonly string[] = []): number {
+  if (districts.length === 0) return PROTOCOL.HH_SURVEY_TARGET;
+  const targets: Record<string, number> = PROTOCOL.DISTRICT_HH_TARGETS;
+  return [...new Set(districts)].reduce((sum, d) => sum + (targets[d] ?? 0), 0);
+}
 
 /** Baseline cohort successful-tracking target */
 export function baselineSuccessTarget(): number {

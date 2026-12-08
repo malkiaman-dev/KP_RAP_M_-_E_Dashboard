@@ -94,7 +94,7 @@ export function loadAllSurveys(): SurveyRow[] {
 /** Unfiltered full metrics (reports / legacy). */
 export function loadDashboardMetrics() {
   const signature = `v3|${filesSignature(surveyFilePaths())}`;
-  return getCached("dashboard-metrics-v4", signature, () =>
+  return getCached("dashboard-metrics-v5", signature, () =>
     computeMetrics(loadAllSurveys(), { trackingFrame: loadTrackingFrame() })
   );
 }
@@ -105,7 +105,7 @@ export function loadDashboardMetrics() {
  */
 export function loadDashboardMetricsForClient() {
   const signature = `v5-slim|${FIELD_PERIOD_START}|${filesSignature(surveyFilePaths())}`;
-  return getCached("dashboard-metrics-client-v6", signature, () => {
+  return getCached("dashboard-metrics-client-v7", signature, () => {
     const allRows = loadAllSurveys();
     const fieldPeriodRows = applyFilters(
       allRows,
